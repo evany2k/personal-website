@@ -319,6 +319,14 @@ function renderInlineMarkdown(text: string): React.ReactNode {
   });
 }
 
+// Space (px) at the bottom of the viewport covered by the sticky input bar
+const INPUT_BAR_CLEARANCE = 128;
+
+/** How far (px) an element sits below the visible chat area. Zero or less means it is in view. */
+function getDistanceBelowView(el: HTMLElement) {
+  return el.getBoundingClientRect().bottom - (window.innerHeight - INPUT_BAR_CLEARANCE);
+}
+
 // ---------------------------------------------------------------------------
 // Main Component: ChatPage
 // ---------------------------------------------------------------------------
@@ -332,6 +340,7 @@ export default function ChatPage() {
 
   // DOM Refs for auto-scrolling and focusing the textarea
   const messagesEndRef = useRef<HTMLDivElement>(null);
+  const shouldFollowRef = useRef(true);
   const inputRef = useRef<HTMLTextAreaElement>(null);
 
   /**
@@ -369,9 +378,29 @@ export default function ChatPage() {
     return () => window.removeEventListener("keydown", handleKeyDown);
   }, [isPromptModalOpen]);
 
-  // Auto-scroll to the bottom of the chat when new messages arrive or while streaming
+  // Stop auto-scrolling when the user scrolls up; resume once they return to the latest message
   useEffect(() => {
-    messagesEndRef.current?.scrollIntoView({ behavior: "smooth" });
+    let lastScrollY = window.scrollY;
+    const handleScroll = () => {
+      const scrolledUp = window.scrollY < lastScrollY;
+      lastScrollY = window.scrollY;
+      if (!messagesEndRef.current) return;
+
+      if (getDistanceBelowView(messagesEndRef.current) <= 1) {
+        shouldFollowRef.current = true;
+      } else if (scrolledUp) {
+        shouldFollowRef.current = false;
+      }
+    };
+    window.addEventListener("scroll", handleScroll, { passive: true });
+    return () => window.removeEventListener("scroll", handleScroll);
+  }, []);
+
+  // Keep the latest message just above the input bar when messages arrive or while streaming
+  useEffect(() => {
+    if (!messagesEndRef.current || !shouldFollowRef.current) return;
+    const distance = getDistanceBelowView(messagesEndRef.current);
+    if (distance > 0) window.scrollBy({ top: distance, behavior: "smooth" });
   }, [messages, status]);
 
   /**
@@ -385,6 +414,7 @@ export default function ChatPage() {
     setInputMessage("");
     if (inputRef.current) inputRef.current.style.height = "auto";
     clearError();
+    shouldFollowRef.current = true;
     await sendMessage({ text: query });
   };
 
