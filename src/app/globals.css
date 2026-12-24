@@ -1,5 +1,29 @@
 @import "tailwindcss";
 
+/* Use the Geist fonts loaded in layout.tsx for font-sans (the default) and font-mono */
+@theme inline {
+  --font-sans: var(--font-geist-sans);
+  --font-mono: var(--font-geist-mono);
+}
+
+@theme {
+  --animate-fade-in: fadeIn 200ms ease-out;
+  --animate-zoom-in: zoomIn 150ms ease-out;
+
+  @keyframes fadeIn {
+    from {
+      opacity: 0;
+    }
+  }
+
+  @keyframes zoomIn {
+    from {
+      opacity: 0;
+      transform: scale(0.95);
+    }
+  }
+}
+
 @keyframes spinSlow {
   from {
     transform: rotate(0deg);

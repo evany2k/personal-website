@@ -25,6 +25,7 @@ import {
 import { geminiModel } from "@/lib/models";
 import { EVAN_PERSONA_PROMPT } from "@/lib/persona";
 import { MAX_MESSAGE_LENGTH } from "@/lib/chatLimits";
+import { trapFocus } from "@/lib/trapFocus";
 
 // ---------------------------------------------------------------------------
 // Types
@@ -136,11 +137,11 @@ function FormattedMessageContent({ content }: { content: string }) {
       return;
     }
 
-    // 3. Section Headers (### Heading)
-    if (trimmed.startsWith("### ")) {
+    // 3. Section Headers (# Heading through ###### Heading)
+    if (/^#{1,6}\s/.test(trimmed)) {
       elements.push(
         <h4 key={`h4-${index}`} className="text-base font-bold text-stone-900 mt-3 mb-1">
-          {renderInlineMarkdown(trimmed.replace(/^###\s+/, ""))}
+          {renderInlineMarkdown(trimmed.replace(/^#{1,6}\s+/, ""))}
         </h4>
       );
       return;
@@ -210,9 +211,10 @@ function formatLinkLabel(label: string): string {
  * - Raw URLs (https://...) -> <a>
  */
 function renderInlineMarkdown(text: string): React.ReactNode {
-  // Regex to split by markdown formatting tokens and raw URLs while preserving delimiters in the array
+  // Regex to split by markdown formatting tokens and raw URLs while preserving delimiters in the array.
+  // Raw URLs stop before trailing punctuation, so "Visit https://example.com." links correctly.
   const tokenRegex =
-    /(\*\*\*.*?\*\*\*|\*\*.*?\*\*|\*[^*\n]+?\*|`.*?`|~~.*?~~|\[[^\]]+\]\s*\([^\)]+\)|https?:\/\/[^\s\)<>]+)/g;
+    /(\*\*\*.*?\*\*\*|\*\*.*?\*\*|\*[^*\n]+?\*|`.*?`|~~.*?~~|\[[^\]]+\]\s*\([^\)]+\)|https?:\/\/[^\s\)<>]*[^\s\)<>.,;:!?'"*])/g;
   const parts = text.split(tokenRegex);
 
   return parts.map((part, i) => {
@@ -222,7 +224,7 @@ function renderInlineMarkdown(text: string): React.ReactNode {
     if (part.startsWith("***") && part.endsWith("***") && part.length >= 6) {
       return (
         <strong key={i} className="font-semibold text-stone-900">
-          <em className="italic">{part.slice(3, -3)}</em>
+          <em className="italic">{renderInlineMarkdown(part.slice(3, -3))}</em>
         </strong>
       );
     }
@@ -231,7 +233,7 @@ function renderInlineMarkdown(text: string): React.ReactNode {
     if (part.startsWith("**") && part.endsWith("**") && part.length >= 4) {
       return (
         <strong key={i} className="font-semibold text-stone-900">
-          {part.slice(2, -2)}
+          {renderInlineMarkdown(part.slice(2, -2))}
         </strong>
       );
     }
@@ -240,7 +242,7 @@ function renderInlineMarkdown(text: string): React.ReactNode {
     if (part.startsWith("*") && part.endsWith("*") && part.length >= 2) {
       return (
         <em key={i} className="italic text-stone-800">
-          {part.slice(1, -1)}
+          {renderInlineMarkdown(part.slice(1, -1))}
         </em>
       );
     }
@@ -249,7 +251,7 @@ function renderInlineMarkdown(text: string): React.ReactNode {
     if (part.startsWith("~~") && part.endsWith("~~") && part.length >= 4) {
       return (
         <del key={i} className="line-through text-stone-400">
-          {part.slice(2, -2)}
+          {renderInlineMarkdown(part.slice(2, -2))}
         </del>
       );
     }
@@ -331,12 +333,13 @@ function getErrorMessage(error: Error): string {
   return "Something went wrong while connecting to the chat service. Please try again.";
 }
 
-// Space (px) at the bottom of the viewport covered by the sticky input bar
-const INPUT_BAR_CLEARANCE = 128;
+// Gap (px) below the sticky input bar (bottom-4) plus some breathing room above it
+const INPUT_BAR_MARGIN = 32;
 
 /** How far (px) an element sits below the visible chat area. Zero or less means it is in view. */
-function getDistanceBelowView(el: HTMLElement) {
-  return el.getBoundingClientRect().bottom - (window.innerHeight - INPUT_BAR_CLEARANCE);
+function getDistanceBelowView(el: HTMLElement, inputBar: HTMLElement | null) {
+  const clearance = (inputBar?.offsetHeight ?? 0) + INPUT_BAR_MARGIN;
+  return el.getBoundingClientRect().bottom - (window.innerHeight - clearance);
 }
 
 // ---------------------------------------------------------------------------
@@ -353,6 +356,7 @@ export default function ChatPage() {
   // DOM Refs for auto-scrolling and focusing the textarea
   const messagesEndRef = useRef<HTMLDivElement>(null);
   const shouldFollowRef = useRef(true);
+  const inputBarRef = useRef<HTMLDivElement>(null);
   const inputRef = useRef<HTMLTextAreaElement>(null);
 
   /**
@@ -398,7 +402,7 @@ export default function ChatPage() {
       lastScrollY = window.scrollY;
       if (!messagesEndRef.current) return;
 
-      if (getDistanceBelowView(messagesEndRef.current) <= 1) {
+      if (getDistanceBelowView(messagesEndRef.current, inputBarRef.current) <= 1) {
         shouldFollowRef.current = true;
       } else if (scrolledUp) {
         shouldFollowRef.current = false;
@@ -411,8 +415,10 @@ export default function ChatPage() {
   // Keep the latest message just above the input bar when messages arrive or while streaming
   useEffect(() => {
     if (!messagesEndRef.current || !shouldFollowRef.current) return;
-    const distance = getDistanceBelowView(messagesEndRef.current);
-    if (distance > 0) window.scrollBy({ top: distance, behavior: "smooth" });
+    const distance = getDistanceBelowView(messagesEndRef.current, inputBarRef.current);
+    if (distance <= 0) return;
+    // Jump while streaming: fast replies restart a smooth scroll before it can catch up
+    window.scrollBy({ top: distance, behavior: status === "streaming" ? "instant" : "smooth" });
   }, [messages, status]);
 
   /**
@@ -726,7 +732,7 @@ export default function ChatPage() {
       {/* ------------------------------------------------------------------ */}
       {/* 3. Input Footer: Expanding Textarea & Send/Stop Buttons            */}
       {/* ------------------------------------------------------------------ */}
-      <div className="sticky bottom-4 z-20 pt-2">
+      <div ref={inputBarRef} className="sticky bottom-4 z-20 pt-2">
         <div className="bg-white border border-stone-300 rounded-2xl shadow-lg p-2 transition-all focus-within:border-emerald-700 focus-within:ring-2 focus-within:ring-emerald-700/20">
           <form
             onSubmit={(e) => {
@@ -742,8 +748,8 @@ export default function ChatPage() {
               value={inputMessage}
               onChange={handleTextareaChange}
               onKeyDown={handleKeyDown}
-              placeholder="Ask me anything about my projects, education, or experience..."
-              className="flex-1 max-h-32 min-h-[44px] p-2.5 bg-transparent text-sm md:text-[15px] text-stone-800 placeholder-stone-400 focus:outline-none resize-none overflow-hidden"
+              placeholder="Ask me anything..."
+              className="flex-1 max-h-32 min-h-[44px] p-2.5 bg-transparent text-sm md:text-[15px] text-stone-800 placeholder-stone-400 focus:outline-none resize-none overflow-y-auto"
             />
 
             {/* If generating, render 'Stop' button; otherwise render 'Send' button */}
@@ -770,13 +776,19 @@ export default function ChatPage() {
           </form>
         </div>
 
-        <div className="flex items-center justify-between px-2 pt-2 text-[11px] text-stone-400">
-          <span>
-            {inputMessage.length >= MAX_MESSAGE_LENGTH * 0.9
-              ? `${inputMessage.length} / ${MAX_MESSAGE_LENGTH} characters`
-              : "Press Enter to send, Shift+Enter for new line"}
-          </span>
-          <span>Powered by Gemini & OpenRouter</span>
+        {/* Solid background keeps the notice readable when messages scroll behind it */}
+        <div className="mt-1.5 px-2 py-1 space-y-1 text-[11px] rounded-lg bg-[#F9F8F6]">
+          <div className="flex items-center justify-between gap-3 text-stone-400">
+            <span>
+              {inputMessage.length >= MAX_MESSAGE_LENGTH * 0.9
+                ? `${inputMessage.length} / ${MAX_MESSAGE_LENGTH} characters`
+                : "Press Enter to send, Shift+Enter for new line"}
+            </span>
+            <span>Powered by Gemini & OpenRouter</span>
+          </div>
+          <p className="text-stone-500">
+            Chats are saved and may be read by Evan. Please don&apos;t share sensitive information.
+          </p>
         </div>
       </div>
 
@@ -785,14 +797,16 @@ export default function ChatPage() {
       {/* ------------------------------------------------------------------ */}
       {isPromptModalOpen && (
         <div
+          ref={trapFocus}
+          tabIndex={-1}
           role="dialog"
           aria-modal="true"
           aria-labelledby="prompt-modal-title"
-          className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/50 backdrop-blur-xs animate-in fade-in duration-200"
+          className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/50 backdrop-blur-xs animate-fade-in outline-none"
           onClick={() => setIsPromptModalOpen(false)}
         >
           <div
-            className="relative w-full max-w-2xl max-h-[85vh] bg-[#F9F8F6] border border-stone-300 rounded-2xl shadow-2xl flex flex-col overflow-hidden animate-in zoom-in-95 duration-150"
+            className="relative w-full max-w-2xl max-h-[85vh] bg-[#F9F8F6] border border-stone-300 rounded-2xl shadow-2xl flex flex-col overflow-hidden animate-zoom-in"
             onClick={(e) => e.stopPropagation()}
           >
             {/* Modal Header */}

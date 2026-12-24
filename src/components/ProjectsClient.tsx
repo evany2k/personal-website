@@ -15,6 +15,7 @@ import {
 } from "lucide-react";
 import { FaGithub } from "react-icons/fa";
 import { projectsData, Project } from "@/data/projectsData";
+import { trapFocus } from "@/lib/trapFocus";
 
 export default function ProjectsClient() {
   const [selectedProject, setSelectedProject] = useState<Project | null>(null);
@@ -147,10 +148,12 @@ export default function ProjectsClient() {
 
       {selectedProject && (
         <div
+          ref={trapFocus}
+          tabIndex={-1}
           role="dialog"
           aria-modal="true"
           aria-labelledby="modal-project-title"
-          className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-stone-900/60 backdrop-blur-sm touch-manipulation"
+          className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-stone-900/60 backdrop-blur-sm touch-manipulation outline-none"
           onClick={() => setSelectedProject(null)}
         >
           <div className="bg-white rounded-2xl overflow-hidden max-w-2xl w-full max-h-[90vh] overflow-y-auto shadow-2xl" onClick={(e) => e.stopPropagation()}>

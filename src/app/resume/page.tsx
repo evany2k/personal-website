@@ -46,7 +46,7 @@ export default function Resume() {
                 <div key={edu.id} className="relative flex flex-col sm:flex-row items-start">
 
                   {/* logo container */}
-                  <div className="flex-shrink-0 pt-1 mb-4 sm:mb-0 sm:absolute sm:-left-16 sm:top-0">
+                  <div className="flex-shrink-0 pt-1 mb-4 sm:mb-0 sm:mr-4 xl:mr-0 xl:absolute xl:-left-16 xl:top-0">
                     <Image
                       src={edu.logo}
                       alt={`${edu.school} Logo`}
