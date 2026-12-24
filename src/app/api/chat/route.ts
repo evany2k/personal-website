@@ -1,10 +1,9 @@
 import {
   streamText,
-  convertToModelMessages,
   toUIMessageStream,
   createUIMessageStream,
   createUIMessageStreamResponse,
-  UIMessage,
+  ModelMessage,
   UIMessageStreamWriter,
 } from 'ai';
 import { google } from '@ai-sdk/google';
@@ -16,8 +15,52 @@ import { after } from 'next/server';
 import { headers } from 'next/headers';
 import { geminiModel, fallbackGeminiModel, openRouterModel } from '@/lib/models';
 import { siteConfig } from '@/data/siteConfig';
+import {
+  MAX_MESSAGE_LENGTH,
+  MAX_HISTORY_MESSAGES,
+  MAX_HISTORY_LENGTH,
+  MAX_OUTPUT_TOKENS,
+} from '@/lib/chatLimits';
 
 export const maxDuration = 45;
+
+function errorResponse(error: string, status: number, headers?: HeadersInit) {
+  return Response.json({ error }, { status, headers });
+}
+
+type ChatTurn = { role: 'user' | 'assistant'; content: string };
+
+/**
+ * Converts the untrusted request body into plain-text user/assistant turns.
+ * Anything else (system messages, files, tool calls) is dropped.
+ */
+function parseChatTurns(body: unknown): ChatTurn[] {
+  const messages = (body as { messages?: unknown } | null)?.messages;
+  if (!Array.isArray(messages)) return [];
+
+  return messages.flatMap((message): ChatTurn[] => {
+    const role = message?.role;
+    if ((role !== 'user' && role !== 'assistant') || !Array.isArray(message.parts)) return [];
+
+    const content = (message.parts as Array<{ type?: unknown; text?: unknown } | null>)
+      .map((part) => (part?.type === 'text' && typeof part.text === 'string' ? part.text : ''))
+      .join('')
+      .trim();
+    return content ? [{ role, content }] : [];
+  });
+}
+
+/** Keeps the most recent turns that fit within the history limits, starting from a user turn. */
+function trimHistory(turns: ChatTurn[]): ChatTurn[] {
+  const recent = turns.slice(-MAX_HISTORY_MESSAGES);
+  let totalLength = recent.reduce((sum, turn) => sum + turn.content.length, 0);
+
+  while (recent.length > 1 && (totalLength > MAX_HISTORY_LENGTH || recent[0].role !== 'user')) {
+    totalLength -= recent[0].content.length;
+    recent.shift();
+  }
+  return recent;
+}
 
 /**
  * Reusable helper to attempt streaming from a given LLM model.
@@ -30,12 +73,14 @@ async function tryStreamModel({
   providerName,
   messages,
   writer,
+  abortSignal,
 }: {
   model: Parameters<typeof streamText>[0]['model'];
   modelName: string;
   providerName: string;
-  messages: Awaited<ReturnType<typeof convertToModelMessages>>;
+  messages: ModelMessage[];
   writer: UIMessageStreamWriter;
+  abortSignal: AbortSignal;
 }): Promise<boolean> {
   console.log(`[Chat Pipeline] Attempting generation with model: ${modelName} (${providerName})...`);
   try {
@@ -50,21 +95,29 @@ async function tryStreamModel({
             .join(' ')
           : 'User query';
 
+    // Guarantee background DB insertion in serverless environments
+    const logReply = (assistantResponse: string) =>
+      after(() =>
+        logChatToDatabase({
+          userMessage: userPromptText,
+          assistantResponse,
+          modelName,
+          provider: providerName,
+          conversationLength: messages.length,
+        })
+      );
+    let streamedText = '';
+
     const result = streamText({
       model,
       messages,
       instructions: EVAN_PERSONA_PROMPT,
-      onEnd: ({ text }) => {
-        // Guarantee background DB insertion in serverless environments
-        after(async () => {
-          await logChatToDatabase({
-            userMessage: userPromptText,
-            assistantResponse: text,
-            modelName,
-            provider: providerName,
-            conversationLength: messages.length,
-          });
-        });
+      maxOutputTokens: MAX_OUTPUT_TOKENS,
+      // Stops the model when the visitor presses Stop or leaves the page
+      abortSignal,
+      onEnd: ({ text }) => logReply(text),
+      onAbort: () => {
+        if (streamedText) logReply(streamedText);
       },
     });
 
@@ -98,6 +151,7 @@ async function tryStreamModel({
 
       if (value.type === 'text-delta' && value.delta) {
         hasStreamedText = true;
+        streamedText += value.delta;
       }
 
       // If we haven't confirmed text yet and this is a start/metadata chunk, buffer it
@@ -138,30 +192,27 @@ export async function POST(req: Request) {
     const rateLimitResult = checkRateLimit(ip);
     if (!rateLimitResult.allowed) {
       const retryAfterSeconds = Math.ceil(rateLimitResult.retryAfterMs / 1000);
-      return new Response(
-        JSON.stringify({
-          error: `Too many requests. Please wait ${retryAfterSeconds} seconds before sending another message.`,
-        }),
-        {
-          status: 429,
-          headers: {
-            'Content-Type': 'application/json',
-            'Retry-After': String(retryAfterSeconds),
-          },
-        }
+      return errorResponse(
+        `Too many requests. Please wait ${retryAfterSeconds} seconds before sending another message.`,
+        429,
+        { 'Retry-After': String(retryAfterSeconds) }
       );
     }
 
-    const { messages } = (await req.json()) as { messages?: UIMessage[] };
+    const turns = parseChatTurns(await req.json().catch(() => null));
+    const latestTurn = turns.at(-1);
 
-    if (!messages || !Array.isArray(messages) || messages.length === 0) {
-      return new Response(
-        JSON.stringify({ error: 'No messages provided in request payload.' }),
-        { status: 400, headers: { 'Content-Type': 'application/json' } }
+    if (latestTurn?.role !== 'user') {
+      return errorResponse('Please enter a message.', 400);
+    }
+    if (latestTurn.content.length > MAX_MESSAGE_LENGTH) {
+      return errorResponse(
+        `Your message is too long. Please keep it under ${MAX_MESSAGE_LENGTH} characters.`,
+        400
       );
     }
 
-    const modelMessages = await convertToModelMessages(messages);
+    const modelMessages = trimHistory(turns);
 
     const googleKey =
       process.env.GOOGLE_GENERATIVE_AI_API_KEY ||
@@ -242,9 +293,11 @@ export async function POST(req: Request) {
             providerName: candidate.providerName,
             messages: modelMessages,
             writer,
+            abortSignal: req.signal,
           });
 
-          if (succeeded) {
+          // Don't fall back to another model once the visitor has stopped the reply
+          if (succeeded || req.signal.aborted) {
             return;
           }
         }
@@ -270,13 +323,9 @@ export async function POST(req: Request) {
     });
 
     return createUIMessageStreamResponse({ stream });
-  } catch (error: any) {
+  } catch (error) {
+    // Log the details, but never send internal error messages to the visitor
     console.error('Unhandled chat route error:', error);
-    return new Response(
-      JSON.stringify({
-        error: error?.message || 'An unexpected error occurred in the chat service.',
-      }),
-      { status: 500, headers: { 'Content-Type': 'application/json' } }
-    );
+    return errorResponse('Something went wrong. Please try again in a moment.', 500);
   }
 }

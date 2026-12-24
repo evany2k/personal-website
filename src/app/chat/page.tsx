@@ -24,6 +24,7 @@ import {
 } from "lucide-react";
 import { geminiModel } from "@/lib/models";
 import { EVAN_PERSONA_PROMPT } from "@/lib/persona";
+import { MAX_MESSAGE_LENGTH } from "@/lib/chatLimits";
 
 // ---------------------------------------------------------------------------
 // Types
@@ -317,6 +318,17 @@ function renderInlineMarkdown(text: string): React.ReactNode {
     // 8. Plain text
     return part;
   });
+}
+
+/** Returns the readable message from an API error, or a generic one for anything else (e.g. network errors). */
+function getErrorMessage(error: Error): string {
+  try {
+    const { error: message } = JSON.parse(error.message);
+    if (typeof message === "string") return message;
+  } catch {
+    // Not one of our JSON error responses
+  }
+  return "Something went wrong while connecting to the chat service. Please try again.";
 }
 
 // Space (px) at the bottom of the viewport covered by the sticky input bar
@@ -694,7 +706,7 @@ export default function ChatPage() {
             {error && (
               <div className="p-4 bg-red-50 border border-red-200 text-red-700 rounded-xl text-sm flex flex-col sm:flex-row sm:items-center justify-between gap-3">
                 <span>
-                  {error.message || "An error occurred while connecting to the chat service."}
+                  {getErrorMessage(error)}
                 </span>
                 <button
                   onClick={() => regenerate()}
@@ -726,6 +738,7 @@ export default function ChatPage() {
             <textarea
               ref={inputRef}
               rows={1}
+              maxLength={MAX_MESSAGE_LENGTH}
               value={inputMessage}
               onChange={handleTextareaChange}
               onKeyDown={handleKeyDown}
@@ -758,7 +771,11 @@ export default function ChatPage() {
         </div>
 
         <div className="flex items-center justify-between px-2 pt-2 text-[11px] text-stone-400">
-          <span>Press Enter to send, Shift+Enter for new line</span>
+          <span>
+            {inputMessage.length >= MAX_MESSAGE_LENGTH * 0.9
+              ? `${inputMessage.length} / ${MAX_MESSAGE_LENGTH} characters`
+              : "Press Enter to send, Shift+Enter for new line"}
+          </span>
           <span>Powered by Gemini & OpenRouter</span>
         </div>
       </div>
